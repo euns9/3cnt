@@ -1,0 +1,192 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>글 보기</title>
+  <link rel="stylesheet" href="../css/styles.css" />
+</head>
+<body>
+  <header>
+    <div class="logo-text">3CNT</div>
+    <nav>
+      <ul>
+
+      <li><a href="../index.html">글</a></li>
+      <li><a href="../tabs/notice.html">공지</a></li>
+      </ul>
+    </nav>
+  </header>
+
+  <main class="content-section">
+    <h2 id="postTitle">제목 불러오는 중...</h2>
+    <p id="postTimestamp"></p>
+    <p id="postAuthor"></p>
+    <div id="postContent">내용 불러오는 중...</div>
+    <button id="deleteBtn" style="display: none;">글 삭제</button>
+    <div id="commentsSection">
+      <h3>댓글</h3>
+      <div id="commentsList"></div>
+      <form id="commentForm">
+        <textarea id="commentContent" placeholder="댓글을 입력하세요" required></textarea>
+        <button type="submit">댓글 작성</button>
+      </form>
+    </div>
+  </main>
+
+  <script type="module">
+    import { initializeApp } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-app.js";
+    import { getFirestore, doc, getDoc, collection, addDoc, query, orderBy, onSnapshot, updateDoc } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore.js";
+
+    const firebaseConfig = {
+      apiKey: "AIzaSyDLDuPae2t65gYSi7vtrlRyHhNgov22K78",
+      authDomain: "venus13110.firebaseapp.com",
+      projectId: "venus13110",
+      storageBucket: "venus13110.firebasestorage.app",
+      messagingSenderId: "455743984082",
+      appId: "1:455743984082:web:5ec87e04c95a1b6adaf80b",
+      measurementId: "G-E33JCLTJJ8"
+    };
+
+    const app = initializeApp(firebaseConfig);
+    const db = getFirestore(app);
+
+  // IP 주소 마스킹 함수
+  function maskIP(ip) {
+    if (!ip || typeof ip !== 'string') return "알 수 없음";
+    const parts = ip.split('.');
+    if (parts.length === 4) {
+      return `${parts[0]}.${parts[1]}.xxx.xxx`;
+    }
+    return ip;
+  }
+
+    // URL에서 id 파라미터 추출
+    const urlParams = new URLSearchParams(window.location.search);
+    const postId = urlParams.get("id");
+
+    const titleElem = document.getElementById("postTitle");
+    const contentElem = document.getElementById("postContent");
+    const timestampElem = document.getElementById("postTimestamp");
+    const authorElem = document.getElementById("postAuthor");
+    const deleteBtn = document.getElementById("deleteBtn");
+
+    async function loadPost() {
+      if (!postId) {
+        titleElem.textContent = "잘못된 접근입니다.";
+        contentElem.textContent = "글 ID가 없습니다.";
+        return;
+      }
+
+      try {
+        const docRef = doc(db, "posts", postId);
+        const docSnap = await getDoc(docRef);
+
+        if (!docSnap.exists()) {
+          titleElem.textContent = "글을 찾을 수 없습니다.";
+          contentElem.textContent = "";
+          return;
+        }
+
+        const data = docSnap.data();
+        titleElem.textContent = data.category ? `[${data.category}] ${data.title || "제목 없음"}` : data.title || "제목 없음";
+        authorElem.textContent = `작성자: ${maskIP(data.ip) || "알 수 없음"}`;
+        contentElem.textContent = data.content || "(내용 없음)";
+
+        // 첨부 파일 표시
+        if (data.attachments && data.attachments.length > 0) {
+          const attachmentsDiv = document.createElement("div");
+          attachmentsDiv.innerHTML = "<h4>첨부 파일</h4>";
+          data.attachments.forEach(att => {
+            if (att.type.startsWith("image/")) {
+              attachmentsDiv.innerHTML += `<img src="${att.url}" alt="첨부 이미지" style="max-width: 100%; margin: 10px 0;">`;
+            } else if (att.type.startsWith("video/")) {
+              attachmentsDiv.innerHTML += `<video controls style="max-width: 100%; margin: 10px 0;"><source src="${att.url}" type="${att.type}"></video>`;
+            }
+          });
+          contentElem.appendChild(attachmentsDiv);
+        }
+
+        // 조회수 증가
+        const newViewCount = (data.viewCount || 0) + 1;
+        await updateDoc(docRef, { viewCount: newViewCount });
+
+        if (data.timestamp?.toDate) {
+          const date = data.timestamp.toDate();
+          timestampElem.textContent = new Intl.DateTimeFormat("ko-KR", {
+            dateStyle: "medium",
+            timeStyle: "short"
+          }).format(date);
+        }
+
+        // 삭제 버튼 표시 (숨겨진 글이 아니면)
+        if (!data.isDeleted) {
+          deleteBtn.style.display = "block";
+        }
+      } catch (err) {
+        console.error("글 불러오기 실패:", err);
+        titleElem.textContent = "오류 발생";
+        contentElem.textContent = "글을 불러오는 중 문제가 발생했습니다.";
+      }
+    }
+
+    loadPost();
+
+    // 삭제 버튼 이벤트
+    deleteBtn.addEventListener("click", async () => {
+      if (confirm("정말로 이 글을 삭제하시겠습니까?")) {
+        try {
+          await updateDoc(doc(db, "posts", postId), {
+            isDeleted: true
+          });
+          alert("글이 삭제되었습니다.");
+          window.location.href = "../index.html"; // 목록으로 돌아가기
+        } catch (error) {
+          console.error("삭제 오류:", error);
+          alert("삭제 중 오류가 발생했습니다.");
+        }
+      }
+    });
+
+    async function loadComments() {
+      const commentsRef = collection(db, "posts", postId, "comments");
+      const q = query(commentsRef, orderBy("timestamp", "asc"));
+      onSnapshot(q, (querySnapshot) => {
+        const commentsList = document.getElementById("commentsList");
+        commentsList.innerHTML = "";
+        querySnapshot.forEach((doc) => {
+          const data = doc.data();
+          const commentDiv = document.createElement("div");
+          commentDiv.className = "comment";
+          commentDiv.innerHTML = `${data.content} <small>${new Intl.DateTimeFormat("ko-KR", { dateStyle: "short", timeStyle: "short" }).format(data.timestamp.toDate())}</small>`;
+          commentsList.appendChild(commentDiv);
+        });
+      });
+    }
+
+    loadComments();
+
+    const commentForm = document.getElementById("commentForm");
+    commentForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const content = document.getElementById("commentContent").value;
+      if (!content) return;
+      try {
+        await addDoc(collection(db, "posts", postId, "comments"), {
+          content,
+          timestamp: new Date()
+        });
+        // 댓글 수 증가
+        const postRef = doc(db, "posts", postId);
+        const postSnap = await getDoc(postRef);
+        const currentCount = postSnap.data().commentCount || 0;
+        await updateDoc(postRef, { commentCount: currentCount + 1 });
+
+        document.getElementById("commentContent").value = "";
+      } catch (err) {
+        console.error("댓글 작성 실패:", err);
+      }
+    });
+  </script>
+</body>
+</html>
